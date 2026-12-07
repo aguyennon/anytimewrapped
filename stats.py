@@ -153,6 +153,23 @@ def daily_minutes(start, end):
         return cursor.fetchall()
 
 
+def hourly_minutes(start, end):
+    with get_connection() as conn:
+        cursor = conn.execute(
+            f"""
+            SELECT CAST(strftime('%H', played_at, 'localtime') AS INTEGER) AS hour,   -- 0 to 23, on your clock
+                ROUND(SUM(COALESCE(ms_played, duration_ms)) / 60000.0) AS minutes
+            FROM plays
+            WHERE played_at >= ? AND played_at < ?
+                AND {GENUINE_LISTEN}
+            GROUP BY hour
+            ORDER BY hour
+            """,
+            (start, end)
+        )
+        return cursor.fetchall() # list of hour, minutes tuples
+    
+
 def _local_to_utc(day): # helper for year and month ranges
     local_midnight = datetime.strptime(day, "%Y-%m-%d").astimezone()
     return local_midnight.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -180,6 +197,16 @@ def week_range(day):
     next_monday_utc = next_monday.isoformat()
 
     return (_local_to_utc(monday_utc), _local_to_utc(next_monday_utc))
+
+
+def day_range(day):
+    start_day_utc = day.isoformat()
+
+    next_day = day + timedelta(days=1)
+    end_day_utc = next_day.isoformat()
+
+    return (_local_to_utc(start_day_utc), _local_to_utc(end_day_utc))
+
 
 
 def previous_month(year, month):
@@ -249,9 +276,20 @@ def weekly_trends(day, minimum_plays=3):
     return compare_plays(current_week_plays, last_week_plays, minimum_plays)
 
 
+def daily_trends(day, minimum_plays=2):
+    today_range_result = day_range(day)
+    yesterday_range_result = day_range(day - timedelta(days=1)) 
+
+    current_day_plays = dict(artists_plays_between(*today_range_result))
+    yesterday_plays = dict(artists_plays_between(*yesterday_range_result))
+
+    return compare_plays(current_day_plays, yesterday_plays, minimum_plays)
+
 
 # main block
 if __name__ == "__main__":
+    print(daily_trends(date(2026, 3, 15)))
+    '''
     print(weekly_trends(date.today() - timedelta(days=7)))
     year = date.today().year
     month = date.today().month 
@@ -294,6 +332,7 @@ if __name__ == "__main__":
     print("**Fallers is the term for songs that decreased in plays the most this month compared to the last!**\n")
     for artist, lm, tm, change in fallers:
         print(f"{artist}: {lm} plays -> {tm} plays ({change:-})")
+    '''
     
         
     
