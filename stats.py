@@ -168,6 +168,26 @@ def hourly_minutes(start, end):
             (start, end)
         )
         return cursor.fetchall() # list of hour, minutes tuples
+
+
+def heatmap_minutes(start, end):
+    with get_connection() as conn:
+        cursor = conn.execute(
+            f"""
+            SELECT CAST(strftime('%w', played_at, 'localtime') AS INTEGER) AS weekday,   -- 0 = Sunday ... 6 = Saturday
+                   CAST(strftime('%H', played_at, 'localtime') AS INTEGER) AS hour,      -- 0 to 23
+                   ROUND(SUM(COALESCE(ms_played, duration_ms)) / 60000.0) AS minutes
+            FROM plays
+            WHERE played_at >= ? AND played_at < ?
+                AND {GENUINE_LISTEN}
+            GROUP BY weekday, hour
+            """,
+            (start, end)
+        )
+        return cursor.fetchall() # list of (weekday, hour, minutes) tuples
+
+
+
     
 
 def _local_to_utc(day): # helper for year and month ranges
