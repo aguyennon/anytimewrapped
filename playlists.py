@@ -10,17 +10,17 @@ import json
 playlist_id = "64Ew5Gxdump7PzwinzQaj1"
 
 
-def get_playlist_tracks(playlist_id):
+def get_playlist_tracks(client, playlist_id): # client = the Spotify connection to use
     saved_tracks = [] # to save tracks
 
-    read_playlist = sp.playlist_items(playlist_id) # reads every element in the dict
+    read_playlist = client.playlist_items(playlist_id) # reads every element in the dict
 
     page_tracks = read_playlist["items"]  # assign var to first page
     saved_tracks.extend(page_tracks)
     list_of_dicts = []
 
     while read_playlist["next"]: # while theres a second page
-        read_playlist = sp.next(read_playlist) # reassign it to the next page so it doesnt keep looping the first one
+        read_playlist = client.next(read_playlist) # reassign it to the next page so it doesnt keep looping the first one
         saved_tracks.extend(read_playlist["items"]) # save whatever tracks are in next page
 
     # every value needed from dict entries
@@ -65,14 +65,14 @@ def play_counts(user_id, track_ids):
         return results
 
 
-def least_played(user_id, playlist_id, limit=None, min_age_days=30):
+def least_played(client, user_id, playlist_id, limit=None, min_age_days=30):
     collected_ids = []
 
     time_in_utc = datetime.now(timezone.utc) # since added_at is stored in utc
     cutoff = time_in_utc - timedelta(days=min_age_days)
     formatted_cutoff = cutoff.strftime(f"%Y-%m-%dT%H:%M:%SZ") # formatted to match added_at
 
-    all_songs = get_playlist_tracks(playlist_id) # store list of songs in variable
+    all_songs = get_playlist_tracks(client, playlist_id) # store list of songs in variable
     for song in all_songs:
         collected_ids.append(song["track_id"])
 
@@ -91,11 +91,11 @@ def least_played(user_id, playlist_id, limit=None, min_age_days=30):
     return least_plays[:limit] # show the 10 tracks with the least plays
 
 
-def backup_playlist(playlist_id):
-    total_songs = get_playlist_tracks(playlist_id)
+def backup_playlist(client, playlist_id, folder="backups"): # folder lets each user's backups sit apart
+    total_songs = get_playlist_tracks(client, playlist_id)
 
     # for backups (testing on dummy playlist)
-    file_path = Path(f"backups/{playlist_id}_{datetime.now().strftime('%Y-%m-%d %Hh%Mmin%Ss')}.json")
+    file_path = Path(f"{folder}/{playlist_id}_{datetime.now().strftime('%Y-%m-%d %Hh%Mmin%Ss')}.json")
     file_path.parent.mkdir(exist_ok=True, parents=True) 
     with open(file_path, "w", encoding="utf-8") as f:
         json.dump(total_songs, f, indent=2) # indent so the file is readable easily
@@ -104,7 +104,7 @@ def backup_playlist(playlist_id):
 
 
 def preview_removal(playlist_id, limit=None, min_age_days=30):
-    candidates = least_played(OWNER, playlist_id, limit, min_age_days=30)
+    candidates = least_played(sp, OWNER, playlist_id, limit, min_age_days=30)
     
     if not candidates:
         print("No songs old enough to include yet.")
@@ -116,7 +116,7 @@ def preview_removal(playlist_id, limit=None, min_age_days=30):
 
 
 def _displayhelper(playlist_id, limit=None, min_age_days=30): # helper for preview_normal and least_plays (main block)
-    play = least_played(OWNER, playlist_id, limit, min_age_days=30)
+    play = least_played(sp, OWNER, playlist_id, limit, min_age_days=30)
     for i, (t_id, sn, an, track_plays, added_date) in enumerate(play, start=1): 
         print(f"\t{i:2}. (ID: {t_id}) {sn} by {an} ({track_plays} plays, added {added_date[:10]})")
         # tid -> track id
@@ -136,7 +136,7 @@ def ask_date(prompt):
             print(f"(Invalid input): Please enter the date in the requested format. ({e})")
 
 
-def create_playlist(name, description=""):
+def create_playlist(client, name, description=""):
     mydata = {
         "name": name,
         "public": False,
@@ -144,7 +144,7 @@ def create_playlist(name, description=""):
         "description": description,
     }
 
-    playlist = sp._post("me/playlists", payload=mydata)
+    playlist = client._post("me/playlists", payload=mydata)
     playlist_id = playlist["id"]
 
     return playlist_id
@@ -156,17 +156,17 @@ def _uri_helper(track_ids):
     return uris
 
 
-def add_tracks(playlist_id, track_ids):
+def add_tracks(client, playlist_id, track_ids):
     uris = _uri_helper(track_ids)
 
     for i in range(0, len(uris), 100):
-        sp.playlist_add_items(playlist_id, uris[i:i + 100])
+        client.playlist_add_items(playlist_id, uris[i:i + 100])
 
 
-def remove_tracks(playlist_id, track_ids):
+def remove_tracks(client, playlist_id, track_ids):
     uris = _uri_helper(track_ids)
     for i in range(0, len(uris), 100): # spotify's item request limit is 100
-        sp.playlist_remove_all_occurrences_of_items(playlist_id, uris[i:i + 100]) # in chunks of 100
+        client.playlist_remove_all_occurrences_of_items(playlist_id, uris[i:i + 100]) # in chunks of 100
 
 
 def playlist_from_top_tracks():
@@ -200,9 +200,9 @@ def playlist_from_top_tracks():
     
     confirmation = input("Confirmation: are you fine with these songs listed (y/n): ")
     if confirmation == 'y':
-        playlist_id = create_playlist(name_title, desc)
+        playlist_id = create_playlist(sp, name_title, desc)
         grab_only_ids = [item[0] for item in selected_top_tracks]
-        add_tracks(playlist_id, track_ids=grab_only_ids)
+        add_tracks(sp, playlist_id, track_ids=grab_only_ids)
     else:
         return
     
@@ -227,9 +227,9 @@ def rejuvenate(playlist_id, limit=None, min_age_days=30):
         cleaned_answer = confirmation.lower().strip()
 
         if cleaned_answer == "y":
-            backup_path = backup_playlist(playlist_id)
+            backup_path = backup_playlist(sp, playlist_id)
             print("Going ahead with the deletion...")
-            remove_tracks(playlist_id, tracks_to_remove_by_id)
+            remove_tracks(sp, playlist_id, tracks_to_remove_by_id)
             print(f"{limit} songs were successfully removed.")
             print(f"Backup was saved at: {backup_path}")
         else:

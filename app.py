@@ -16,6 +16,7 @@ from db import DEMO, OWNER, SHARED, get_connection, init_db, save_many_plays
 from importer import ImportProblem, plays_from_upload
 from playlists import add_tracks, backup_playlist, create_playlist, least_played, remove_tracks
 from spotify_client import sp
+import spotify_auth
 from stats import (
     artist_trends,
     artists_plays,
@@ -99,6 +100,9 @@ st.markdown(
 .aw-user {{ color: #FFFFFF !important; font-weight: 700; text-decoration: none; }}
 .aw-user:hover {{ text-decoration: underline; }}
 .aw-side-logo {{ margin-top: -40px; }}
+/* a real link dressed as the green button, used to leave for Spotify's sign-in page */
+.aw-linkbtn {{ display: inline-block; background: {GREEN}; color: #000000 !important; font-weight: 700; text-decoration: none;
+  border-radius: 999px; padding: 11px 22px; }}
 .aw-setup-title {{ font-size: 34px; font-weight: 800; line-height: 1.2; margin: 8px 0 32px; }}
 
 /* contact links: pinned to the bottom left, one per line */
@@ -297,7 +301,7 @@ def sync_status():
     return when, failed
 
 
-def cover_urls(track_ids):
+def cover_urls(track_ids, client=None):
     # returns {track_id: image url}. Spotify removed the "several tracks" endpoint,
     # so each new song costs one request. They're saved in the database and asked for only once.
     ids = list(dict.fromkeys(track_ids))  # removes duplicates, keeps the order
@@ -309,12 +313,12 @@ def cover_urls(track_ids):
         known = dict(conn.execute(f"SELECT track_id, url FROM covers WHERE track_id IN ({marks})", ids).fetchall())
 
     missing = [i for i in ids if i not in known]
-    if missing and token_file().exists():  # never start a login just to fetch pictures
+    if missing and client:  # only someone connected to Spotify can fetch pictures
         fetched = []
         with st.spinner(f"Fetching {len(missing)} covers from Spotify..."):
             for track_id in missing:
                 try:
-                    images = sp.track(track_id)["album"]["images"]
+                    images = client.track(track_id)["album"]["images"]
                 except Exception:
                     break  # offline or rate limited: stop asking, grey squares show instead
                 url = images[-1]["url"] if images else ""  # the last image is the smallest (64px)
@@ -386,7 +390,32 @@ def signed_in_user_id():
     return "e" + hashlib.sha256(email.encode()).hexdigest()[:40]
 
 
+def disconnect_spotify(user_id):
+    spotify_auth.disconnect(user_id)
+    st.session_state.pop(f"auth_url_{user_id}", None)
+
+
 AUTH_ON = auth_configured()
+
+# ---------- coming back from Spotify's sign-in page ----------
+# Spotify returns people to this app with ?state=...&code=... in the address.
+# The state says whose sign-in it was, so this works even though the trip started a fresh session.
+if "state" in st.query_params and ("code" in st.query_params or "error" in st.query_params):
+    try:
+        # with Google sign-in on, the person coming back has to be the one who started the sign-in
+        expected = None
+        if AUTH_ON:
+            expected = signed_in_user_id() if st.user.is_logged_in else "nobody"
+        connected_user = spotify_auth.finish_auth(
+            st.query_params["state"], st.query_params.get("code"), st.query_params.get("error"), expected
+        )
+        st.session_state["import_msg"] = "Spotify is connected. The playlist tools are switched on."
+        st.session_state[f"show_setup_{connected_user}"] = False
+        if not AUTH_ON:
+            st.session_state["viewer"] = connected_user  # put the dropdown back on the user who connected
+    except spotify_auth.AuthProblem as e:
+        st.session_state["connect_problem"] = str(e)
+    st.query_params.clear()  # remove the one-time code from the address
 
 
 # ---------- who is using the app ----------
@@ -409,6 +438,15 @@ is_owner = user_id == OWNER  # only your own user is connected to Spotify for no
 read_only = user_id == DEMO  # the demo can be looked at but not changed
 init_db(user_id)  # creates this user's database file the first time they show up
 
+# the Spotify connection this user's actions go through, or None when they have none
+if read_only:
+    client = None
+elif is_owner:
+    client = sp if sp and token_file().exists() else None  # your own user keeps using the .env connection
+else:
+    client = spotify_auth.client_for(user_id)  # everyone else connects through their own Client ID
+can_use_spotify = client is not None
+
 total_plays, first_play, last_play = library_stats(user_id)
 today = date.today()
 if read_only and last_play:
@@ -427,7 +465,7 @@ with st.sidebar:
     if read_only:
         st.markdown("Demo data, read-only")
     elif not is_owner:
-        st.markdown("Not connected to Spotify")
+        st.markdown("Spotify connected" if client else "Not connected to Spotify")
     elif user:
         name = esc(user["name"])
         if user["url"]:
@@ -513,6 +551,9 @@ if read_only:
 import_msg = st.session_state.pop("import_msg", None)  # set by an import, shown once after the rerun
 if import_msg:
     st.success(import_msg)
+connect_problem = st.session_state.pop("connect_problem", None)
+if connect_problem:
+    st.error(connect_problem)
 
 # a user with no plays lands here automatically; anyone else opens it from the sidebar
 show_setup = st.session_state.get(f"show_setup_{user_id}", total_plays == 0) and not read_only
@@ -569,12 +610,42 @@ if show_setup:
 
     with right:
         st.markdown("#### 2. Add your own Spotify Client ID (optional)")
-        st.caption(
-            "Spotify limits an app like this one to five connected accounts. With your own free Client ID, "
-            "AnytimeWrapped can create playlists, clean up playlists and show album covers on your account."
-        )
-        st.text_input("Client ID", placeholder="Not available yet", disabled=True)
-        st.caption("This step is coming in the next update. Everything in step 1 works without it.")
+        if is_owner:
+            st.markdown(
+                "Connected through the Client ID in your `.env` file."
+                if client else "Not connected. Use Connect Spotify in the sidebar."
+            )
+        elif client:
+            st.markdown("**Spotify is connected.** Creating playlists, cleaning them up and album covers are switched on.")
+            st.button("Disconnect Spotify", on_click=disconnect_spotify, args=(user_id,))
+        else:
+            st.caption(
+                "Spotify limits an app like this one to five connected accounts. With your own free Client ID, "
+                "AnytimeWrapped can create playlists, clean up playlists and show album covers on your account."
+            )
+            st.markdown(
+                "1. Open the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and choose "
+                "**Create app**. This needs Spotify Premium.\n"
+                "2. Give it any name and description, tick **Web API**, and paste this as the **Redirect URI**:"
+            )
+            st.code(spotify_auth.REDIRECT_URI, language=None)  # st.code comes with a copy button
+            st.markdown("3. Save the app, open its settings and copy the **Client ID** into the box below.")
+            typed = st.text_input("Client ID", key=f"client_id_{user_id}", placeholder="32 letters and numbers")
+            if st.button("Save Client ID", disabled=not typed):
+                if spotify_auth.valid_client_id(typed):
+                    # start_auth returns Spotify's sign-in address; kept in session_state so reruns reuse it
+                    st.session_state[f"auth_url_{user_id}"] = spotify_auth.start_auth(user_id, typed)
+                else:
+                    st.session_state.pop(f"auth_url_{user_id}", None)
+                    st.error("That doesn't look like a Client ID. It's 32 characters, numbers and the letters a to f.")
+            auth_url = st.session_state.get(f"auth_url_{user_id}")
+            if auth_url:
+                # target="_self" keeps it in this tab, so Spotify brings the person back to the same place
+                st.markdown(
+                    f'<a class="aw-linkbtn" href="{esc(auth_url)}" target="_self">Continue to Spotify</a>',
+                    unsafe_allow_html=True,
+                )
+                st.caption("Spotify asks you to approve access, then sends you back here. The link works for 10 minutes.")
 
     st.caption("With only an export you can see all your stats and preview playlists, but not create or edit them on Spotify.")
     with st.container(horizontal=True):
@@ -584,11 +655,12 @@ if show_setup:
     with st.expander("Delete my data"):
         if is_owner:
             st.caption("Switched off for your own user, because the hourly sync writes here.")
-        sure = st.checkbox("Yes, delete all my plays from AnytimeWrapped", key=f"delete_sure_{user_id}")
+        sure = st.checkbox("Yes, delete all my plays and my Spotify connection from AnytimeWrapped", key=f"delete_sure_{user_id}")
         deleted = False
         if st.button("Delete my data", disabled=is_owner or not sure):
             with get_connection(user_id) as conn:
                 conn.execute("DELETE FROM plays")
+            disconnect_spotify(user_id)  # the saved Spotify sign-in goes too
             st.cache_data.clear()
             st.session_state["import_msg"] = "Your plays were deleted."
             deleted = True
@@ -649,7 +721,7 @@ if tab == TABS[0]:
                 # session_state survives reruns; a normal variable would be gone on the next click
                 st.session_state["create_preview"] = {
                     "rows": rows,
-                    "covers": cover_urls([r[0] for r in rows]),
+                    "covers": cover_urls([r[0] for r in rows], client),
                     "name": f"Top {len(rows)} · {start.isoformat()} to {end.isoformat()}",
                 }
 
@@ -657,10 +729,10 @@ if tab == TABS[0]:
         preview = st.session_state.get("create_preview")
         rows = preview["rows"] if preview else []  # (track_id, name, artist, plays)
 
-        if st.button("Create playlist", type="primary", disabled=not rows or not is_owner):
+        if st.button("Create playlist", type="primary", disabled=not rows or not can_use_spotify):
             try:
-                new_id = with_retry(create_playlist, preview["name"], "Made with AnytimeWrapped")
-                with_retry(add_tracks, new_id, [r[0] for r in rows])
+                new_id = with_retry(create_playlist, client, preview["name"], "Made with AnytimeWrapped")
+                with_retry(add_tracks, client, new_id, [r[0] for r in rows])
                 st.session_state["created"] = (preview["name"], len(rows), new_id)
                 st.session_state.pop("create_preview", None)
                 done = True
@@ -672,8 +744,10 @@ if tab == TABS[0]:
         st.rerun()  # kept outside the try: rerun works by raising an exception
     if problem:
         st.error(problem)
-    if not is_owner:
-        st.caption("Creating the playlist needs a Spotify connection, which this user doesn't have. The preview still works.")
+    if read_only:
+        st.caption("Creating playlists is switched off in the demo. The preview still works.")
+    elif not can_use_spotify:
+        st.caption("Creating the playlist needs a Spotify connection. Add your Client ID in Setup. The preview still works.")
 
     if rows:
         label("Preview")
@@ -684,8 +758,11 @@ if tab == TABS[0]:
 # ---------- delete from playlist ----------
 elif tab == TABS[1]:
     st.subheader("Rejuvenate a playlist")
-    if not is_owner:
-        st.info("This tool reads and edits a Spotify playlist, so it needs a Spotify connection.")
+    if not can_use_spotify:
+        if read_only:
+            st.info("This tool reads and edits a Spotify playlist, so it's switched off in the demo.")
+        else:
+            st.info("This tool reads and edits a Spotify playlist. Add your Client ID in Setup to switch it on.")
         st.stop()  # ends this run here, so nothing below is drawn
 
     removed = st.session_state.get("removed")
@@ -709,13 +786,13 @@ elif tab == TABS[1]:
                 problem = "Paste a playlist link first."
             else:
                 try:
-                    found = with_retry(least_played, user_id, pid, limit=int(how_many), min_age_days=int(min_age))
+                    found = with_retry(least_played, client, user_id, pid, limit=int(how_many), min_age_days=int(min_age))
                     # nonce = a fresh number per search, used in the widget keys below,
                     # so ticks from an older search can never carry over to this one
                     st.session_state["removal"] = {
                         "pid": pid,
                         "cands": found,
-                        "covers": cover_urls([c[0] for c in found]), 
+                        "covers": cover_urls([c[0] for c in found], client),
                         "nonce": datetime.now().timestamp(),
                     }
                 except Exception as e:
@@ -734,8 +811,8 @@ elif tab == TABS[1]:
             sure = st.checkbox(f"Yes, remove {len(to_remove)} songs from this playlist", key=f"sure_{nonce}")
             if st.button("Remove selected songs", type="primary", disabled=not (sure and to_remove)):
                 try:
-                    backup_path = with_retry(backup_playlist, removal["pid"])
-                    with_retry(remove_tracks, removal["pid"], to_remove)
+                    backup_path = with_retry(backup_playlist, client, removal["pid"], f"backups/{user_id}")
+                    with_retry(remove_tracks, client, removal["pid"], to_remove)
                     st.session_state["removed"] = (len(to_remove), str(backup_path))
                     st.session_state.pop("removal", None)
                     done = True
@@ -910,7 +987,7 @@ else:
     with a:
         card("Top artists", artists_html(artists))
     with b:
-        card("Top songs", songs_html(songs, cover_urls([s[0] for s in songs])))
+        card("Top songs", songs_html(songs, cover_urls([s[0] for s in songs], client)))
     with c:
         card(
             trends_title,
