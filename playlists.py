@@ -1,6 +1,6 @@
 from spotify_client import sp
-from db import get_connection
-from stats import GENUINE_LISTEN, top_tracks_between
+from db import OWNER, get_connection
+from stats import GENUINE_LISTEN, top_tracks_between, _local_to_utc
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
@@ -47,10 +47,10 @@ def get_playlist_tracks(playlist_id):
     print(f"{len(saved_tracks)} tracks counted in playlist 'solo'.") 
 
 
-def play_counts(track_ids):
+def play_counts(user_id, track_ids):
     placeholders = ", ".join(["?"] * len(track_ids))
 
-    with get_connection() as conn:
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT track_id, COUNT(*) AS plays       -- One row per song, with its play count
@@ -65,7 +65,7 @@ def play_counts(track_ids):
         return results
 
 
-def least_played(playlist_id, limit=None, min_age_days=30):
+def least_played(user_id, playlist_id, limit=None, min_age_days=30):
     collected_ids = []
 
     time_in_utc = datetime.now(timezone.utc) # since added_at is stored in utc
@@ -76,7 +76,7 @@ def least_played(playlist_id, limit=None, min_age_days=30):
     for song in all_songs:
         collected_ids.append(song["track_id"])
 
-    counts = play_counts(track_ids=collected_ids) # call the function to store the dict of ids
+    counts = play_counts(user_id, track_ids=collected_ids) # call the function to store the dict of ids
 
     results = []
     # new loop over all_songs
@@ -104,7 +104,7 @@ def backup_playlist(playlist_id):
 
 
 def preview_removal(playlist_id, limit=None, min_age_days=30):
-    candidates = least_played(playlist_id, limit, min_age_days=30)
+    candidates = least_played(OWNER, playlist_id, limit, min_age_days=30)
     
     if not candidates:
         print("No songs old enough to include yet.")
@@ -116,7 +116,7 @@ def preview_removal(playlist_id, limit=None, min_age_days=30):
 
 
 def _displayhelper(playlist_id, limit=None, min_age_days=30): # helper for preview_normal and least_plays (main block)
-    play = least_played(playlist_id, limit, min_age_days=30)
+    play = least_played(OWNER, playlist_id, limit, min_age_days=30)
     for i, (t_id, sn, an, track_plays, added_date) in enumerate(play, start=1): 
         print(f"\t{i:2}. (ID: {t_id}) {sn} by {an} ({track_plays} plays, added {added_date[:10]})")
         # tid -> track id
@@ -177,14 +177,14 @@ def playlist_from_top_tracks():
         end_plus_one = (end_date + timedelta(days=1)).strftime("%Y-%m-%d")
         start_date = datetime.strptime(start, "%Y-%m-%d")
 
-        if end_plus_one < start_date:
+        if end_date < start_date:
             print("Start date has to be before the end date, try again.")
         else:
             print(f"Noted range! (From: {start} - To: {end})")
             break
     
     addition_limit = int(input("Enter the amount of songs you would like to add to the playlist: "))
-    selected_top_tracks = top_tracks_between(_local_to_utc(start), _local_to_utc(end_plus_one), limit=addition_limit) # pass text versions and not datetime
+    selected_top_tracks = top_tracks_between(OWNER, _local_to_utc(start), _local_to_utc(end_plus_one), limit=addition_limit) # pass text versions and not datetime
 
     if not selected_top_tracks:
         print("No results found from set filters.")
@@ -246,29 +246,3 @@ if __name__ == "__main__":
     # to delete elements of playlist ->
     # limit = _set_limit()
     # rejuvenate(playlist_id, limit=limit, min_age_days=30) # check at a later time to show songs to spare/candidates to keep (would you like to keep any of these selections?)
-    
-
-    
-    
-
-    
-
-
-
-
-
-
-
-    
-
-
-    
-           
-
-    
-
-
-
-    
-
-

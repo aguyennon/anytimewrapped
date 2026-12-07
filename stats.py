@@ -1,12 +1,12 @@
-from db import get_connection
+from db import OWNER, get_connection
 from datetime import date, timezone, datetime, timedelta
 import calendar 
 
 GENUINE_LISTEN = "(ms_played IS NULL OR ms_played >= 30000)"
 
 # YEARLY STATS
-def top_artists(year, limit=10):
-    with get_connection() as conn:
+def top_artists(user_id, year, limit=10):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT artist_name, COUNT(*) AS plays
@@ -22,8 +22,8 @@ def top_artists(year, limit=10):
         return cursor.fetchall()
 
 
-def top_tracks(year, limit=10):
-    with get_connection() as conn:
+def top_tracks(user_id, year, limit=10):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT track_name, artist_name, COUNT(*) AS plays
@@ -39,8 +39,8 @@ def top_tracks(year, limit=10):
         return cursor.fetchall()
 
 
-def top_tracks_between(start_date, end_date, limit=50):
-    with get_connection() as conn:
+def top_tracks_between(user_id, start_date, end_date, limit=50):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT track_id, track_name, artist_name, COUNT(*) AS plays  -- track_id first, needed to build URIs
@@ -56,8 +56,8 @@ def top_tracks_between(start_date, end_date, limit=50):
         return cursor.fetchall()
 
 
-def total_minutes(year):
-    with get_connection() as conn:
+def total_minutes(user_id, year):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT ROUND(SUM(COALESCE(ms_played, duration_ms)) / 60000.0)
@@ -71,8 +71,8 @@ def total_minutes(year):
         return int(result or 0)
 
 
-def minutes_between(start, end):
-    with get_connection() as conn:
+def minutes_between(user_id, start, end):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT ROUND(SUM(COALESCE(ms_played, duration_ms)) / 60000.0)
@@ -86,8 +86,8 @@ def minutes_between(start, end):
         return int(result or 0)
 
 
-def artists_plays(year, month):
-    with get_connection() as conn:
+def artists_plays(user_id, year, month):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
                 SELECT artist_name, COUNT(*) AS plays
@@ -102,8 +102,8 @@ def artists_plays(year, month):
         return cursor.fetchall()
 
 
-def artists_plays_between(start, end):
-    with get_connection() as conn:
+def artists_plays_between(user_id, start, end):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT artist_name, COUNT(*) AS plays
@@ -119,8 +119,8 @@ def artists_plays_between(start, end):
 
 
 # MINUTES MONTHLY
-def monthly_minutes(year):
-    with get_connection() as conn:
+def monthly_minutes(user_id, year):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT strftime('%Y-%m', played_at, 'localtime') AS month, 
@@ -136,8 +136,8 @@ def monthly_minutes(year):
         return cursor.fetchall()
 
 
-def daily_minutes(start, end):
-    with get_connection() as conn:
+def daily_minutes(user_id, start, end):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT strftime('%Y-%m-%d', played_at, 'localtime') AS day,
@@ -153,8 +153,8 @@ def daily_minutes(start, end):
         return cursor.fetchall()
 
 
-def hourly_minutes(start, end):
-    with get_connection() as conn:
+def hourly_minutes(user_id, start, end):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT CAST(strftime('%H', played_at, 'localtime') AS INTEGER) AS hour,   -- 0 to 23, on your clock
@@ -170,8 +170,8 @@ def hourly_minutes(start, end):
         return cursor.fetchall() # list of hour, minutes tuples
 
 
-def heatmap_minutes(start, end):
-    with get_connection() as conn:
+def heatmap_minutes(user_id, start, end):
+    with get_connection(user_id) as conn:
         cursor = conn.execute(
             f"""
             SELECT CAST(strftime('%w', played_at, 'localtime') AS INTEGER) AS weekday,   -- 0 = Sunday ... 6 = Saturday
@@ -236,9 +236,9 @@ def previous_month(year, month):
 
 # daily average = minutes so far divided by days passed
 # projection = daily average x total days in year
-def eoy_projection(year):
+def eoy_projection(user_id, year):
     # setting the variables
-    minutes_so_far = total_minutes(year)
+    minutes_so_far = total_minutes(user_id, year)
     days_passed = date.today().timetuple().tm_yday
     daily_avg_mins = minutes_so_far / days_passed # to get rounded mins
     daily_avg_hours = daily_avg_mins / 60
@@ -275,38 +275,38 @@ def compare_plays(current, previous, minimum_plays=10):
     return result
 
 
-def artist_trends(year, month, minimum_plays=10):
+def artist_trends(user_id, year, month, minimum_plays=10):
     lastyear, lastmonth = previous_month(year, month)
     
-    this_month = dict(artists_plays(year, month))
-    last_month = dict(artists_plays(year=lastyear, month=lastmonth))
+    this_month = dict(artists_plays(user_id, year, month))
+    last_month = dict(artists_plays(user_id, year=lastyear, month=lastmonth))
 
-    return (compare_plays(this_month, last_month, minimum_plays=10))
+    return compare_plays(this_month, last_month, minimum_plays)
 
 
-def weekly_trends(day, minimum_plays=3):
+def weekly_trends(user_id, day, minimum_plays=3):
     this_week_range_result = week_range(day)
     last_week_range_result = week_range(day - timedelta(days=7)) 
 
-    current_week_plays = dict(artists_plays_between(*this_week_range_result))
-    last_week_plays = dict(artists_plays_between(*last_week_range_result))
+    current_week_plays = dict(artists_plays_between(user_id, *this_week_range_result))
+    last_week_plays = dict(artists_plays_between(user_id, *last_week_range_result))
 
     return compare_plays(current_week_plays, last_week_plays, minimum_plays)
 
 
-def daily_trends(day, minimum_plays=2):
+def daily_trends(user_id, day, minimum_plays=2):
     today_range_result = day_range(day)
     yesterday_range_result = day_range(day - timedelta(days=1)) 
 
-    current_day_plays = dict(artists_plays_between(*today_range_result))
-    yesterday_plays = dict(artists_plays_between(*yesterday_range_result))
+    current_day_plays = dict(artists_plays_between(user_id, *today_range_result))
+    yesterday_plays = dict(artists_plays_between(user_id, *yesterday_range_result))
 
     return compare_plays(current_day_plays, yesterday_plays, minimum_plays)
 
 
 # main block
 if __name__ == "__main__":
-    print(heatmap_minutes(*year_range(2026)))
+    print(heatmap_minutes(OWNER, *year_range(2026)))
     '''
     print(weekly_trends(date.today() - timedelta(days=7)))
     year = date.today().year
@@ -351,10 +351,3 @@ if __name__ == "__main__":
     for artist, lm, tm, change in fallers:
         print(f"{artist}: {lm} plays -> {tm} plays ({change:-})")
     '''
-    
-        
-    
-
-
-
-

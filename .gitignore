@@ -7,3 +7,4 @@ my_spotify_data/
 *.log
 test_script.py 
 backups/
+data/

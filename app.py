@@ -10,7 +10,7 @@ import streamlit as st
 import altair as alt
 
 
-from db import get_connection
+from db import DEMO, OWNER, SHARED, get_connection, init_db
 from playlists import add_tracks, backup_playlist, create_playlist, least_played, remove_tracks
 from spotify_client import sp
 from stats import (
@@ -40,6 +40,8 @@ ASSETS = Path(__file__).parent / "assets"  # folder holding the two logo files
 GREEN = "#1ED760"  # the exact green from the logo
 RED = "#FF7A6B"  # used for falling artists
 TABS = ["Create playlist", "Delete from playlist", "View your data"]
+# temporary stand-in for sign-in: the ids the switcher offers and how each is labelled
+USERS = {OWNER: "Alexis (you)", DEMO: "Demo snapshot", "test": "Empty test user"}
 
 # paste your own links back in here; an empty one is simply not shown
 LINKS = {
@@ -264,9 +266,9 @@ get_daily_trends = cache(daily_trends)
 get_heatmap_minutes = cache(heatmap_minutes)
 
 @st.cache_data(ttl=300)
-def library_stats():
+def library_stats(user_id):
     # one query for the sidebar: how many plays, the oldest and the newest
-    with get_connection() as conn:
+    with get_connection(user_id) as conn:
         return conn.execute("SELECT COUNT(*), MIN(played_at), MAX(played_at) FROM plays").fetchone()
 
 
@@ -296,7 +298,7 @@ def cover_urls(track_ids):
     if not ids:
         return {}
     marks = ", ".join(["?"] * len(ids))
-    with get_connection() as conn:
+    with get_connection(SHARED) as conn:  # covers are the same for every user, so they're stored once
         conn.execute("CREATE TABLE IF NOT EXISTS covers (track_id TEXT PRIMARY KEY, url TEXT)")
         known = dict(conn.execute(f"SELECT track_id, url FROM covers WHERE track_id IN ({marks})", ids).fetchall())
 
@@ -313,7 +315,7 @@ def cover_urls(track_ids):
                 known[track_id] = url
                 fetched.append((track_id, url))
         if fetched:
-            with get_connection() as conn:
+            with get_connection(SHARED) as conn:
                 conn.executemany("INSERT OR REPLACE INTO covers (track_id, url) VALUES (?, ?)", fetched)
     return known
 
@@ -336,17 +338,32 @@ def connect():
     spotify_user.clear()
 
 
-today = date.today()
-total_plays, first_play, last_play = library_stats()
-
-# ---------- sidebar ----------
+# ---------- who is using the app ----------
 with st.sidebar:
     # my own <img> instead of st.image, so the CSS can pull it (and everything under it) upward
     st.markdown(f'<div class="aw-side-logo">{img_tag("aw-mark.png", 90)}</div>', unsafe_allow_html=True)
+    # temporary: picks the user until real sign-in exists
+    user_id = st.selectbox("Viewing as", list(USERS), format_func=USERS.get)
 
+is_owner = user_id == OWNER  # only your own user is connected to Spotify for now
+read_only = user_id == DEMO  # the demo can be looked at but not changed
+init_db(user_id)  # creates this user's database file the first time they show up
+
+total_plays, first_play, last_play = library_stats(user_id)
+today = date.today()
+if read_only and last_play:
+    # the demo is a frozen snapshot, so "today" is its last day; otherwise this week and today would be empty
+    today = datetime.fromisoformat(last_play).astimezone().date()
+
+# ---------- sidebar ----------
+with st.sidebar:
     label("Account")
-    user = spotify_user() if token_file().exists() else None
-    if user:
+    user = spotify_user() if is_owner and token_file().exists() else None
+    if read_only:
+        st.markdown("Demo data, read-only")
+    elif not is_owner:
+        st.markdown("Not connected to Spotify")
+    elif user:
         name = esc(user["name"])
         if user["url"]:
             # target="_blank" opens the profile in a new browser tab
@@ -378,7 +395,7 @@ with st.sidebar:
         latest = "-"
 
     sync_html = ""
-    sync = sync_status()
+    sync = sync_status() if is_owner else None  # the sync log belongs to your own user
     if sync:
         when, failed = sync
         fresh = datetime.now() - when < timedelta(hours=2)  # the task runs hourly, so 2h means it's alive
@@ -416,6 +433,9 @@ st.markdown(
     f'{img_tag("aw-circle.png", 48)}</div><p class="aw-sub">Work with your data</p>',
     unsafe_allow_html=True,
 )
+
+if read_only:
+    st.info("Demo: this is Alexis's listening history from 2025 and 2026. The playlist buttons are switched off.")
 
 # ---------- tab bar ----------
 # Built from three buttons instead of st.tabs, so there are no underlines to fight with.
@@ -463,7 +483,7 @@ if tab == TABS[0]:
                 # the SQL uses < end, so pass the day after to include the whole last day;
                 # _local_to_utc turns both local dates into the UTC text the database stores
                 end_plus_one = (end + timedelta(days=1)).isoformat()
-                rows = get_tracks_between(_local_to_utc(start.isoformat()), _local_to_utc(end_plus_one), limit=int(count))
+                rows = get_tracks_between(user_id, _local_to_utc(start.isoformat()), _local_to_utc(end_plus_one), limit=int(count))
                 # session_state survives reruns; a normal variable would be gone on the next click
                 st.session_state["create_preview"] = {
                     "rows": rows,
@@ -475,7 +495,7 @@ if tab == TABS[0]:
         preview = st.session_state.get("create_preview")
         rows = preview["rows"] if preview else []  # (track_id, name, artist, plays)
 
-        if st.button("Create playlist", type="primary", disabled=not rows):
+        if st.button("Create playlist", type="primary", disabled=not rows or not is_owner):
             try:
                 new_id = with_retry(create_playlist, preview["name"], "Made with AnytimeWrapped")
                 with_retry(add_tracks, new_id, [r[0] for r in rows])
@@ -490,6 +510,8 @@ if tab == TABS[0]:
         st.rerun()  # kept outside the try: rerun works by raising an exception
     if problem:
         st.error(problem)
+    if not is_owner:
+        st.caption("Creating the playlist needs a Spotify connection, which this user doesn't have. The preview still works.")
 
     if rows:
         label("Preview")
@@ -500,6 +522,9 @@ if tab == TABS[0]:
 # ---------- delete from playlist ----------
 elif tab == TABS[1]:
     st.subheader("Rejuvenate a playlist")
+    if not is_owner:
+        st.info("This tool reads and edits a Spotify playlist, so it needs a Spotify connection.")
+        st.stop()  # ends this run here, so nothing below is drawn
 
     removed = st.session_state.get("removed")
     if removed:
@@ -522,7 +547,7 @@ elif tab == TABS[1]:
                 problem = "Paste a playlist link first."
             else:
                 try:
-                    found = with_retry(least_played, pid, limit=int(how_many), min_age_days=int(min_age))
+                    found = with_retry(least_played, user_id, pid, limit=int(how_many), min_age_days=int(min_age))
                     # nonce = a fresh number per search, used in the widget keys below,
                     # so ticks from an older search can never carry over to this one
                     st.session_state["removal"] = {
@@ -595,7 +620,7 @@ else:
 
     if period == "Yearly":
         year = v2.selectbox("Year", years) # year dropdown since year uses it
-        minutes = get_total_minutes(year)
+        minutes = get_total_minutes(user_id, year)
         m1, m2, m3 = st.columns(3)
         m1.metric(f"Minutes listened in {year}", f"{minutes:,}")
         days_in_year = 366 if calendar.isleap(year) else 365
@@ -608,19 +633,19 @@ else:
             m2.metric("Hours listened", f"{minutes / 60:,.0f}")
         m3.metric("Daily average", f"{daily / 60:.2f} h")
 
-        months = get_monthly_minutes(year)  # ("2026-01", minutes) pairs
+        months = get_monthly_minutes(user_id, year)  # ("2026-01", minutes) pairs
         if months:
             label("Minutes per month")
             st.bar_chart(pd.DataFrame(months, columns=["Month", "Minutes"]), x="Month", y="Minutes", color=GREEN)
 
-        artists = get_top_artists(year)  # (artist, plays)
+        artists = get_top_artists(user_id, year)  # (artist, plays)
         # top_tracks_between instead of top_tracks, because the covers need the track ID
-        songs = get_tracks_between(*year_range(year), limit=10)
+        songs = get_tracks_between(user_id, *year_range(year), limit=10)
         trend_month = today.month if year == today.year else 12
         trends_title = "Where it's headed" if year == today.year else "How the year ended"
         before_label = calendar.month_abbr[previous_month(year, trend_month)[1]]
         now_label = calendar.month_abbr[trend_month]
-        trends = get_artist_trends(year, trend_month)
+        trends = get_artist_trends(user_id, year, trend_month)
         trends_note = f"Plays per artist, {before_label} compared with {now_label}"
         heat_range = year_range(year)
     elif period == "Monthly":
@@ -631,7 +656,7 @@ else:
             index=today.month - 1,
             format_func=lambda m: calendar.month_name[m],  # shows "November" but returns 11
         )
-        minutes = int(dict(get_monthly_minutes(year)).get(f"{year}-{month:02}", 0))
+        minutes = int(dict(get_monthly_minutes(user_id, year)).get(f"{year}-{month:02}", 0))
         # a month still in progress is averaged over the days so far
         if (year, month) == (today.year, today.month):
             days = today.day
@@ -642,13 +667,13 @@ else:
         m2.metric("Hours listened", f"{minutes / 60:,.0f}")
         m3.metric("Daily average", f"{minutes / days / 60:.2f} h")
 
-        artists = get_artists_plays(year, month)[:10]
-        songs = get_tracks_between(*month_range(year, month), limit=10)
+        artists = get_artists_plays(user_id, year, month)[:10]
+        songs = get_tracks_between(user_id, *month_range(year, month), limit=10)
         trend_month = month
         trends_title = "Where it's headed"
         before_label = calendar.month_abbr[previous_month(year, trend_month)[1]]
         now_label = calendar.month_abbr[trend_month]
-        trends = get_artist_trends(year, trend_month)
+        trends = get_artist_trends(user_id, year, trend_month)
         trends_note = f"Plays per artist, {before_label} compared with {now_label}"
         heat_range = month_range(year, month)
     elif period == "Weekly":
@@ -662,13 +687,13 @@ else:
         else:
             days = 7
 
-        minutes = int(get_minutes_between(start, end))
+        minutes = int(get_minutes_between(user_id, start, end))
         m1, m2, m3 = st.columns(3)
         m1.metric(f"Minutes, week of {monday:%b %d}", f"{minutes:,}")
         m2.metric("Hours listened", f"{minutes / 60:,.1f}")
         m3.metric("Daily average", f"{minutes / days / 60:.2f} h")
 
-        by_day = dict(get_daily_minutes(start, end))  # {"2026-11-16": 245.0, ...}
+        by_day = dict(get_daily_minutes(user_id, start, end))  # {"2026-11-16": 245.0, ...}
         week = []
         for i in range(7):
             key = (monday + timedelta(days=i)).isoformat()  # same text format as the dict's keys
@@ -676,9 +701,9 @@ else:
         label("Minutes per day")
         st.bar_chart(pd.DataFrame(week, columns=["Day", "Minutes"]), x="Day", y="Minutes", color=GREEN)
 
-        artists = get_artists_between(start, end)[:10]
-        songs = get_tracks_between(start, end, limit=10)
-        trends = get_weekly_trends(day)
+        artists = get_artists_between(user_id, start, end)[:10]
+        songs = get_tracks_between(user_id, start, end, limit=10)
+        trends = get_weekly_trends(user_id, day)
         trends_title = "Where it's headed"
         before_label = "Last week"
         now_label = "This week"
@@ -688,8 +713,8 @@ else:
         day = v3.date_input("Day", value=today)
         start, end = day_range(day)  # UTC text for the queries
 
-        minutes = int(get_minutes_between(start, end))
-        by_hour = dict(get_hourly_minutes(start, end))  # {9: 34.0, 10: 51.0, ...}
+        minutes = int(get_minutes_between(user_id, start, end))
+        by_hour = dict(get_hourly_minutes(user_id, start, end))  # {9: 34.0, 10: 51.0, ...}
 
         # the hour with the most minutes; a day with no plays has none
         if by_hour:
@@ -708,9 +733,9 @@ else:
         label("Minutes per hour")
         st.bar_chart(pd.DataFrame(hours, columns=["Hour", "Minutes"]), x="Hour", y="Minutes", color=GREEN)
 
-        artists = get_artists_between(start, end)[:10]
-        songs = get_tracks_between(start, end, limit=10)
-        trends = get_daily_trends(day)
+        artists = get_artists_between(user_id, start, end)[:10]
+        songs = get_tracks_between(user_id, start, end, limit=10)
+        trends = get_daily_trends(user_id, day)
         trends_title = "Where it's headed"
         before_label = "Prev"
         now_label = "Day"
@@ -732,4 +757,4 @@ else:
         )
     if heat_range:
         label("When you listen")
-        st.altair_chart(heatmap_chart(heatmap_grid(get_heatmap_minutes(*heat_range))))
+        st.altair_chart(heatmap_chart(heatmap_grid(get_heatmap_minutes(user_id, *heat_range))))

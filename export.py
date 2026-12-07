@@ -1,4 +1,4 @@
-from db import init_db, save_many_plays
+from db import OWNER, init_db, save_many_plays
 from dotenv import load_dotenv
 import glob
 import json
@@ -8,7 +8,7 @@ load_dotenv() # reads file (no module dotenv -> .venv\Scripts\activate)
 
 def history_converter():
     skipped_episodes = 0
-    init_db()
+    init_db(OWNER)
     converted_plays = []
 
     for file_path in json_streamingfiles:
@@ -44,7 +44,7 @@ def history_converter():
         
             converted_plays.append(plays)
 
-    saved_tracks = save_many_plays(converted_plays)
+    saved_tracks = save_many_plays(OWNER, converted_plays)
 
     print(f"Saved {saved_tracks} new tracks, skipped {skipped_episodes} episodes.")
 

@@ -1,13 +1,13 @@
 from dotenv import load_dotenv # reads file
 import spotipy
 from spotipy.oauth2 import SpotifyOAuth # handles login w spotify 
-from db import init_db, save_play, save_many_plays
+from db import OWNER, init_db, save_play
 import glob
 import json
 from datetime import datetime
 from spotify_client import sp
 
-init_db() # loads it
+init_db(OWNER) # loads it
 
 
 def track_converter():
@@ -26,7 +26,7 @@ def track_converter():
         }
 
 
-        if save_play(**play) == True:
+        if save_play(OWNER, **play) == True:
             counter += 1
         else:
             continue
@@ -52,9 +52,3 @@ except Exception as e:
     timestamp = now.strftime("%y/%m/%d at %I:%M%p")
     with open("sync.log", "a", encoding="utf-8") as log:
         log.write(f"ERROR ({timestamp}): {e}\n")
-
-
-
-
-
-
