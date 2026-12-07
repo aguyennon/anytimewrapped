@@ -7,6 +7,8 @@ import requests
 
 import pandas as pd
 import streamlit as st
+import altair as alt
+
 
 from db import get_connection
 from playlists import add_tracks, backup_playlist, create_playlist, least_played, remove_tracks
@@ -30,6 +32,7 @@ from stats import (
     day_range,
     hourly_minutes,
     daily_trends,
+    heatmap_minutes,
 
 )
 
@@ -206,6 +209,34 @@ def with_retry(action, *args, **kwargs):
     except requests.exceptions.ConnectionError:
         return action(*args, **kwargs)
 
+
+DAYS = [("Mon", 1), ("Tue", 2), ("Wed", 3), ("Thu", 4), ("Fri", 5), ("Sat", 6), ("Sun", 0)]
+
+
+def heatmap_grid(rows):
+    # rows = (weekday, hour, minutes) for slots with plays; returns all 168 slots
+    by_slot = {(weekday, hour): minutes for weekday, hour, minutes in rows}  # (6, 23) -> 554.0
+    grid = []
+    for name, number in DAYS:
+        for hour in range(24):
+            grid.append((name, f"{hour:02}", by_slot.get((number, hour), 0)))  # 0 for an empty slot
+    return grid
+
+
+def heatmap_chart(grid):
+    df = pd.DataFrame(grid, columns=["Day", "Hour", "Minutes"])
+    return (
+        alt.Chart(df)
+        .mark_rect(stroke="#121212", strokeWidth=2)  
+        .encode(
+            x=alt.X("Hour:O", title=None, axis=alt.Axis(labelAngle=0)), 
+            y=alt.Y("Day:O", title=None, sort=[name for name, _ in DAYS]),  
+            color=alt.Color("Minutes:Q", scale=alt.Scale(range=["#181818", GREEN]), legend=None),  # :Q = a quantity
+            tooltip=["Day", "Hour", "Minutes"], 
+        )
+        .properties(height=260)
+        .configure_view(strokeWidth=0) 
+    )
     
 
 
@@ -230,6 +261,7 @@ get_artists_between = cache(artists_plays_between)
 get_weekly_trends = cache(weekly_trends)
 get_hourly_minutes = cache(hourly_minutes)
 get_daily_trends = cache(daily_trends)
+get_heatmap_minutes = cache(heatmap_minutes)
 
 @st.cache_data(ttl=300)
 def library_stats():
@@ -590,6 +622,7 @@ else:
         now_label = calendar.month_abbr[trend_month]
         trends = get_artist_trends(year, trend_month)
         trends_note = f"Plays per artist, {before_label} compared with {now_label}"
+        heat_range = year_range(year)
     elif period == "Monthly":
         year = v2.selectbox("Year", years) # year dropdown since month uses it
         month = v3.selectbox(
@@ -617,6 +650,7 @@ else:
         now_label = calendar.month_abbr[trend_month]
         trends = get_artist_trends(year, trend_month)
         trends_note = f"Plays per artist, {before_label} compared with {now_label}"
+        heat_range = month_range(year, month)
     elif period == "Weekly":
         day = v3.date_input("Any day in the week", value=today)
         start, end = week_range(day)  # UTC text for the queries
@@ -649,6 +683,7 @@ else:
         before_label = "Last week"
         now_label = "This week"
         trends_note = "Plays per artist, last week compared with this week"
+        heat_range = (start, end)
     else:
         day = v3.date_input("Day", value=today)
         start, end = day_range(day)  # UTC text for the queries
@@ -680,6 +715,7 @@ else:
         before_label = "Prev"
         now_label = "Day"
         trends_note = "Plays per artist, the day before compared with this day"
+        heat_range = None # since hourly chart alr covers it
 
 
 
@@ -693,5 +729,7 @@ else:
             trends_title,
             f'<div class="aw-sm" style="margin-bottom:6px">{trends_note}</div>'
             + trends_html(trends, before_label, now_label),
-
         )
+    if heat_range:
+        label("When you listen")
+        st.altair_chart(heatmap_chart(heatmap_grid(get_heatmap_minutes(*heat_range))))

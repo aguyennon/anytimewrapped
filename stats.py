@@ -186,8 +186,6 @@ def heatmap_minutes(start, end):
         )
         return cursor.fetchall() # list of (weekday, hour, minutes) tuples
 
-
-
     
 
 def _local_to_utc(day): # helper for year and month ranges
@@ -308,7 +306,7 @@ def daily_trends(day, minimum_plays=2):
 
 # main block
 if __name__ == "__main__":
-    print(daily_trends(date(2026, 3, 15)))
+    print(heatmap_minutes(*year_range(2026)))
     '''
     print(weekly_trends(date.today() - timedelta(days=7)))
     year = date.today().year
