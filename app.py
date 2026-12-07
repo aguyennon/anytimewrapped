@@ -10,7 +10,8 @@ import streamlit as st
 import altair as alt
 
 
-from db import DEMO, OWNER, SHARED, get_connection, init_db
+from db import DEMO, OWNER, SHARED, get_connection, init_db, save_many_plays
+from importer import ImportProblem, plays_from_upload
 from playlists import add_tracks, backup_playlist, create_playlist, least_played, remove_tracks
 from spotify_client import sp
 from stats import (
@@ -338,12 +339,25 @@ def connect():
     spotify_user.clear()
 
 
+def open_setup(user_id):
+    st.session_state[f"show_setup_{user_id}"] = True
+
+
+def close_setup(user_id):
+    st.session_state[f"show_setup_{user_id}"] = False
+
+
+def view_demo(user_id):
+    close_setup(user_id)
+    st.session_state["viewer"] = DEMO  # changing the dropdown's stored value switches the user
+
+
 # ---------- who is using the app ----------
 with st.sidebar:
     # my own <img> instead of st.image, so the CSS can pull it (and everything under it) upward
     st.markdown(f'<div class="aw-side-logo">{img_tag("aw-mark.png", 90)}</div>', unsafe_allow_html=True)
     # temporary: picks the user until real sign-in exists
-    user_id = st.selectbox("Viewing as", list(USERS), format_func=USERS.get)
+    user_id = st.selectbox("Viewing as", list(USERS), format_func=USERS.get, key="viewer")
 
 is_owner = user_id == OWNER  # only your own user is connected to Spotify for now
 read_only = user_id == DEMO  # the demo can be looked at but not changed
@@ -383,6 +397,9 @@ with st.sidebar:
         st.button("Connect Spotify", type="primary", on_click=connect)
         if st.session_state.get("connect_error"):
             st.error(st.session_state.pop("connect_error"))
+
+    if not read_only:
+        st.button("Setup", on_click=open_setup, args=(user_id,))
 
     label("Your library")
     since = first_play[:4] if first_play else "–"
@@ -436,6 +453,93 @@ st.markdown(
 
 if read_only:
     st.info("Demo: this is Alexis's listening history from 2025 and 2026. The playlist buttons are switched off.")
+
+# ---------- setup page ----------
+import_msg = st.session_state.pop("import_msg", None)  # set by an import, shown once after the rerun
+if import_msg:
+    st.success(import_msg)
+
+# a user with no plays lands here automatically; anyone else opens it from the sidebar
+show_setup = st.session_state.get(f"show_setup_{user_id}", total_plays == 0) and not read_only
+if show_setup:
+    st.subheader("To get full access to AnytimeWrapped and its features")
+    left, right = st.columns(2)
+
+    with left:
+        st.markdown("#### 1. Upload your Spotify export")
+        if total_plays:
+            st.markdown(f"Loaded: **{total_plays:,} plays**. Upload a newer export any time to add what's missing.")
+        else:
+            st.markdown("Not uploaded yet.")
+        st.caption(
+            "AnytimeWrapped builds every stat from your listening history, and Spotify only hands the full "
+            "history over as a download. Ask for the Extended streaming history, not Account data. "
+            "It usually arrives by email within a few days."
+        )
+        st.link_button("Request your data from Spotify", "https://www.spotify.com/account/privacy/")
+        uploads = st.file_uploader(
+            "The zip Spotify sent you, or the Streaming_History_Audio files inside it",
+            type=["zip", "json"],
+            accept_multiple_files=True,
+        )
+        imported = False
+        if st.button("Import", type="primary", disabled=not uploads):
+            plays, skipped, problems = [], 0, []
+            for upload in uploads:
+                try:
+                    file_plays, file_skipped = plays_from_upload(upload.name, upload.getvalue())
+                except ImportProblem as e:
+                    problems.append(str(e))  # these messages are written to be shown as they are
+                    continue
+                plays += file_plays
+                skipped += file_skipped
+            for message in problems:
+                st.error(message)
+            if plays:
+                new = save_many_plays(user_id, plays)  # duplicates are ignored, so re-uploading is safe
+                st.cache_data.clear()  # the cached stats were for the old data
+                st.session_state["import_msg"] = (
+                    f"Imported {new:,} new plays. {len(plays) - new:,} were already stored "
+                    f"and {skipped:,} podcast episodes or unnamed tracks were skipped."
+                )
+                close_setup(user_id)
+                imported = True
+            elif not problems:
+                st.error("Those files had no songs in them.")
+        if imported:
+            st.rerun()  # kept outside any try: rerun works by raising an exception
+
+    with right:
+        st.markdown("#### 2. Add your own Spotify Client ID (optional)")
+        st.caption(
+            "Spotify limits an app like this one to five connected accounts. With your own free Client ID, "
+            "AnytimeWrapped can create playlists, clean up playlists and show album covers on your account."
+        )
+        st.text_input("Client ID", placeholder="Not available yet", disabled=True)
+        st.caption("This step is coming in the next update. Everything in step 1 works without it.")
+
+    st.caption("With only an export you can see all your stats and preview playlists, but not create or edit them on Spotify.")
+    with st.container(horizontal=True):
+        st.button("Back to the app" if total_plays else "Skip for now", on_click=close_setup, args=(user_id,))
+        st.button("See the demo instead", on_click=view_demo, args=(user_id,))
+
+    with st.expander("Delete my data"):
+        if is_owner:
+            st.caption("Switched off for your own user, because the hourly sync writes here.")
+        sure = st.checkbox("Yes, delete all my plays from AnytimeWrapped", key=f"delete_sure_{user_id}")
+        deleted = False
+        if st.button("Delete my data", disabled=is_owner or not sure):
+            with get_connection(user_id) as conn:
+                conn.execute("DELETE FROM plays")
+            st.cache_data.clear()
+            st.session_state["import_msg"] = "Your plays were deleted."
+            deleted = True
+        if deleted:
+            st.rerun()
+    st.stop()  # the setup page replaces the rest of the app while it's open
+
+if total_plays == 0 and not read_only:
+    st.info("No listening history here yet. Open Setup in the sidebar to upload yours, or switch to the demo.")
 
 # ---------- tab bar ----------
 # Built from three buttons instead of st.tabs, so there are no underlines to fight with.
