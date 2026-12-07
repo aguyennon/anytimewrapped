@@ -26,7 +26,10 @@ from stats import (
     artists_plays_between,
     minutes_between,
     daily_minutes,
-    weekly_trends
+    weekly_trends,
+    day_range,
+    hourly_minutes,
+    daily_trends,
 
 )
 
@@ -225,7 +228,8 @@ get_minutes_between = cache(minutes_between)
 get_daily_minutes = cache(daily_minutes)
 get_artists_between = cache(artists_plays_between)
 get_weekly_trends = cache(weekly_trends)
-
+get_hourly_minutes = cache(hourly_minutes)
+get_daily_trends = cache(daily_trends)
 
 @st.cache_data(ttl=300)
 def library_stats():
@@ -554,8 +558,8 @@ else:
     years = list(range(today.year, first_year - 1, -1))  # newest first
 
     v1, v2, v3 = st.columns(3)
-    period = v1.radio("Period", ["Yearly", "Monthly", "Weekly"], horizontal=True)
-    st.caption("Daily plays feature coming soon.")
+    period = v1.radio("Period", ["Yearly", "Monthly", "Weekly", "Daily"], horizontal=True)
+    # st.caption("Daily plays feature coming soon.")
 
     if period == "Yearly":
         year = v2.selectbox("Year", years) # year dropdown since year uses it
@@ -613,7 +617,7 @@ else:
         now_label = calendar.month_abbr[trend_month]
         trends = get_artist_trends(year, trend_month)
         trends_note = f"Plays per artist, {before_label} compared with {now_label}"
-    else:
+    elif period == "Weekly":
         day = v3.date_input("Any day in the week", value=today)
         start, end = week_range(day)  # UTC text for the queries
         monday = day - timedelta(days=day.weekday())  # the same Monday, as a date, for the chart
@@ -645,6 +649,37 @@ else:
         before_label = "Last week"
         now_label = "This week"
         trends_note = "Plays per artist, last week compared with this week"
+    else:
+        day = v3.date_input("Day", value=today)
+        start, end = day_range(day)  # UTC text for the queries
+
+        minutes = int(get_minutes_between(start, end))
+        by_hour = dict(get_hourly_minutes(start, end))  # {9: 34.0, 10: 51.0, ...}
+
+        # the hour with the most minutes; a day with no plays has none
+        if by_hour:
+            peak = max(by_hour, key=by_hour.get)  # compares the hours by their minutes
+            peak_text = f"{peak:02}:00"  # 9 becomes "09:00"
+        else:
+            peak_text = "–"
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric(f"Minutes on {day:%b %d}", f"{minutes:,}")
+        m2.metric("Hours listened", f"{minutes / 60:,.1f}")
+        m3.metric("Peak hour", peak_text)
+
+        # all 24 hours, with 0 where nothing was played
+        hours = [(f"{hour:02}", by_hour.get(hour, 0)) for hour in range(24)]
+        label("Minutes per hour")
+        st.bar_chart(pd.DataFrame(hours, columns=["Hour", "Minutes"]), x="Hour", y="Minutes", color=GREEN)
+
+        artists = get_artists_between(start, end)[:10]
+        songs = get_tracks_between(start, end, limit=10)
+        trends = get_daily_trends(day)
+        trends_title = "Where it's headed"
+        before_label = "Prev"
+        now_label = "Day"
+        trends_note = "Plays per artist, the day before compared with this day"
 
 
 
