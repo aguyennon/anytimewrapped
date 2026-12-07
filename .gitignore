@@ -8,3 +8,4 @@ my_spotify_data/
 test_script.py 
 backups/
 data/
+.streamlit/secrets.toml

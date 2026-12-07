@@ -1,6 +1,8 @@
 import base64
 import calendar
+import hashlib
 import html
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import requests
@@ -72,6 +74,8 @@ st.markdown(
 
 .stButton > button, .stLinkButton > a {{ border-radius: 999px; font-weight: 700; min-height: 44px; }}
 .stButton > button[kind="primary"], .stButton > button[kind="primary"] p {{ color: #000000; }}
+/* a switched-off green button: grey text, so the label stays readable on the dark background */
+.stButton > button[kind="primary"]:disabled, .stButton > button[kind="primary"]:disabled p {{ color: #8A8A8A; }}
 /* tertiary buttons look like plain text links */
 .stButton > button[kind="tertiary"] {{ min-height: 0; padding: 0; font-weight: 400; color: #B3B3B3; }}
 .stButton > button[kind="tertiary"]:hover {{ color: #FFFFFF; text-decoration: underline; }}
@@ -95,6 +99,7 @@ st.markdown(
 .aw-user {{ color: #FFFFFF !important; font-weight: 700; text-decoration: none; }}
 .aw-user:hover {{ text-decoration: underline; }}
 .aw-side-logo {{ margin-top: -40px; }}
+.aw-setup-title {{ font-size: 34px; font-weight: 800; line-height: 1.2; margin: 8px 0 32px; }}
 
 /* contact links: pinned to the bottom left, one per line */
 .aw-contact {{ position: fixed; bottom: 20px; left: 24px; background: #000000; padding-top: 8px; }}
@@ -349,15 +354,56 @@ def close_setup(user_id):
 
 def view_demo(user_id):
     close_setup(user_id)
-    st.session_state["viewer"] = DEMO  # changing the dropdown's stored value switches the user
+    if AUTH_ON:
+        st.session_state["as_demo"] = True  # stay signed in, just look at the demo for now
+    else:
+        st.session_state["viewer"] = DEMO  # changing the dropdown's stored value switches the user
+
+
+def leave_demo():
+    st.session_state["as_demo"] = False
+
+
+def auth_configured():
+    # sign-in is switched on by an [auth] section in .streamlit/secrets.toml
+    try:
+        return "auth" in st.secrets
+    except Exception:
+        return False  # no secrets file at all, so run with the test dropdown instead
+
+
+def signed_in_user_id():
+    # turns the signed-in Google account into the id used for that person's database file
+    info = st.user.to_dict()
+    email = (info.get("email") or "").lower()
+    owner_email = (st.secrets.get("app", {}).get("owner_email") or "").lower()
+    if email and email == owner_email:
+        return OWNER  # your own Google account maps to your existing data
+    sub = re.sub(r"[^A-Za-z0-9_-]", "", str(info.get("sub") or ""))  # Google's permanent id for the account
+    if sub:
+        return f"g{sub}"[:64]
+    # no id from the provider: fall back to a fingerprint of the email, so the address never becomes a file name
+    return "e" + hashlib.sha256(email.encode()).hexdigest()[:40]
+
+
+AUTH_ON = auth_configured()
 
 
 # ---------- who is using the app ----------
 with st.sidebar:
     # my own <img> instead of st.image, so the CSS can pull it (and everything under it) upward
     st.markdown(f'<div class="aw-side-logo">{img_tag("aw-mark.png", 90)}</div>', unsafe_allow_html=True)
-    # temporary: picks the user until real sign-in exists
-    user_id = st.selectbox("Viewing as", list(USERS), format_func=USERS.get, key="viewer")
+    if AUTH_ON:
+        signed_in = st.user.is_logged_in
+        # visitors who aren't signed in, or who chose to look at the demo, see the demo user
+        if signed_in and not st.session_state.get("as_demo"):
+            user_id = signed_in_user_id()
+        else:
+            user_id = DEMO
+    else:
+        signed_in = False
+        # no sign-in configured: this dropdown stands in for it while developing
+        user_id = st.selectbox("Viewing as", list(USERS), format_func=USERS.get, key="viewer")
 
 is_owner = user_id == OWNER  # only your own user is connected to Spotify for now
 read_only = user_id == DEMO  # the demo can be looked at but not changed
@@ -372,6 +418,11 @@ if read_only and last_play:
 # ---------- sidebar ----------
 with st.sidebar:
     label("Account")
+    if AUTH_ON and signed_in:
+        st.markdown(f"**{esc(st.user.to_dict().get('name') or 'Signed in')}**", unsafe_allow_html=True)
+        st.button("Log out of AnytimeWrapped", type="tertiary", on_click=st.logout)
+    elif AUTH_ON:
+        st.button("Sign in with Google", type="primary", on_click=st.login)
     user = spotify_user() if is_owner and token_file().exists() else None
     if read_only:
         st.markdown("Demo data, read-only")
@@ -453,6 +504,10 @@ st.markdown(
 
 if read_only:
     st.info("Demo: this is Alexis's listening history from 2025 and 2026. The playlist buttons are switched off.")
+    if AUTH_ON and signed_in:
+        st.button("Back to my data", type="primary", on_click=leave_demo)
+    elif AUTH_ON:
+        st.button("Use my own data", type="primary", on_click=st.login)  # signing in is the first step
 
 # ---------- setup page ----------
 import_msg = st.session_state.pop("import_msg", None)  # set by an import, shown once after the rerun
@@ -462,8 +517,11 @@ if import_msg:
 # a user with no plays lands here automatically; anyone else opens it from the sidebar
 show_setup = st.session_state.get(f"show_setup_{user_id}", total_plays == 0) and not read_only
 if show_setup:
-    st.subheader("To get full access to AnytimeWrapped and its features")
-    left, right = st.columns(2)
+    st.markdown(
+        '<div class="aw-setup-title" role="heading" aria-level="2">To get full access to AnytimeWrapped and its features</div>',
+        unsafe_allow_html=True,
+    )
+    left, right = st.columns(2, gap="large")  # large = the widest space Streamlit offers between columns
 
     with left:
         st.markdown("#### 1. Upload your Spotify export")
